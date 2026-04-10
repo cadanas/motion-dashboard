@@ -1,0 +1,255 @@
+<!DOCTYPE html> 
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Motion Detection Dashboard</title>
+
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+
+<style>
+  body {
+    margin: 0;
+    font-family: Arial, sans-serif;
+    background: #0f172a;
+    color: white;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+  }
+
+  .card {
+    text-align: center;
+    background: #1e293b;
+    padding: 40px;
+    border-radius: 20px;
+    width: 350px;
+  }
+
+  h1 {
+    font-size: 20px;
+    margin-bottom: 30px;
+  }
+
+  .status-btn {
+    width: 100%;
+    padding: 25px;
+    font-size: 22px;
+    border: none;
+    border-radius: 15px;
+    color: white;
+  }
+
+  .safe {
+    background: #22c55e;
+    box-shadow: 0 0 20px #22c55e;
+  }
+
+  .danger {
+    background: #ef4444;
+    animation: blink 0.4s infinite;
+  }
+
+  @keyframes blink {
+    0% { opacity: 1; }
+    50% { opacity: 0.3; }
+    100% { opacity: 1; }
+  }
+
+  .alert-bg {
+    animation: flashbg 0.3s infinite;
+  }
+
+  @keyframes flashbg {
+    0% { background: #0f172a; }
+    50% { background: #7f1d1d; }
+    100% { background: #0f172a; }
+  }
+
+  button {
+    margin-top: 10px;
+    padding: 10px;
+    background: #334155;
+    border: none;
+    color: white;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+
+  .small {
+    margin-top: 15px;
+    font-size: 12px;
+    color: #94a3b8;
+  }
+</style>
+</head>
+
+<body>
+
+<div class="card">
+  <h1>🚨 Motion Detection Dashboard</h1>
+
+  <button id="status" class="status-btn safe">Waiting for sensor data...</button>
+
+  <button id="enable">🔔 Notifications: OFF</button>
+  <button id="unlock">🔊 Sound: OFF</button>
+
+  <div class="small" id="connection">Connecting to MQTT...</div>
+
+  <audio id="beep">
+    <source src="https://actions.google.com/sounds/v1/alarms/beep_short.ogg">
+  </audio>
+</div>
+
+<script>
+
+/* =========================
+   MQTT SETUP
+========================= */
+const topic = "esp32/pir/f3a1795a-b0cc-46fc-8038-57d8cfca5881";
+const client = mqtt.connect("wss://test.mosquitto.org:8081/mqtt");
+
+const statusBtn = document.getElementById("status");
+const connection = document.getElementById("connection");
+const beep = document.getElementById("beep");
+
+let soundEnabled = false;
+let notifEnabled = false;
+let swRegistration = null;
+
+/* =========================
+   REGISTER SERVICE WORKER (PWA PUSH)
+========================= */
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js")
+    .then(reg => {
+      swRegistration = reg;
+      console.log("SW registered");
+    })
+    .catch(err => console.log("SW error", err));
+}
+
+/* =========================
+   NOTIFICATIONS BUTTON
+========================= */
+document.getElementById("enable").onclick = async (e) => {
+  const permission = await Notification.requestPermission();
+  notifEnabled = permission === "granted";
+
+  e.target.innerText = notifEnabled
+    ? "🔔 Notifications: ENABLE"
+    : "🔔 Notifications: OFF";
+};
+
+/* =========================
+   SOUND BUTTON
+========================= */
+document.getElementById("unlock").onclick = async (e) => {
+  try {
+    await beep.play();
+    beep.pause();
+    beep.currentTime = 0;
+
+    soundEnabled = !soundEnabled;
+
+    e.target.innerText = soundEnabled
+      ? "🔊 Sound: ON"
+      : "🔊 Sound: OFF";
+
+  } catch {
+    alert("Click again to enable sound");
+  }
+};
+
+/* =========================
+   NOTIFICATIONS (REAL PUSH + FALLBACK)
+========================= */
+function notify() {
+
+  // browser notification
+  if (notifEnabled && Notification.permission === "granted") {
+    new Notification("🚨 Motion Detected!", {
+      body: "ESP32 PIR triggered!",
+      icon: "https://cdn-icons-png.flaticon.com/512/565/565547.png"
+    });
+  }
+
+  // PWA push (only works on localhost/https)
+  if (swRegistration) {
+    swRegistration.showNotification("🚨 Motion Detected!", {
+      body: "ESP32 PIR triggered!",
+      icon: "https://cdn-icons-png.flaticon.com/512/565/565547.png"
+    });
+  }
+}
+
+/* =========================
+   SOUND ALERT
+========================= */
+function playSound() {
+  if (!soundEnabled) return;
+
+  let i = 0;
+  const interval = setInterval(() => {
+    beep.currentTime = 0;
+    beep.play();
+
+    i++;
+    if (i >= 3) clearInterval(interval);
+  }, 400);
+}
+
+/* =========================
+   MOTION EVENT
+========================= */
+function motionDetected() {
+  statusBtn.innerText = "🚨 MOTION DETECTED!";
+  statusBtn.className = "status-btn danger";
+  document.body.classList.add("alert-bg");
+
+  playSound();
+  notify();
+}
+
+/* =========================
+   SAFE STATE
+========================= */
+function safeState() {
+  statusBtn.innerText = "✅ SAFE - No Motion";
+  statusBtn.className = "status-btn safe";
+  document.body.classList.remove("alert-bg");
+}
+
+/* =========================
+   MQTT CONNECTION
+========================= */
+client.on("connect", () => {
+  connection.innerText = "MQTT Connected ✔";
+  client.subscribe(topic);
+});
+
+/* =========================
+   MQTT MESSAGE FIXED
+========================= */
+client.on("message", (t, message) => {
+  const msg = message.toString().trim().toLowerCase();
+
+  console.log("MQTT:", msg);
+
+  if (
+    msg === "motion:1" ||
+    msg === "1" ||
+    msg === "true" ||
+    msg === "high"
+  ) {
+    motionDetected();
+  } else {
+    safeState();
+  }
+});
+
+</script>
+
+</body>
+</html>

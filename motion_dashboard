@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>ESP32 PIR Intrusion Detection</title>
+  <script src="https://cdn.jsdelivr.net/npm/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/emailjs-com@3/dist/email.min.js"></script>
+  <style>
+    body { font-family: Arial; text-align: center; margin-top: 50px; }
+    .status { font-size: 2em; margin: 20px; }
+    .motion { color: red; }
+    .no-motion { color: green; }
+  </style>
+</head>
+<body>
+
+<h1>ESP32 PIR Intrusion Detection</h1>
+<div class="status no-motion" id="status">Waiting for sensor data...</div>
+
+<script>
+  // --------- MQTT WebSocket Connection ---------
+  const client = mqtt.connect('wss://broker.hivemq.com:8000/mqtt');
+
+  const topic = '7014ee43-415b-4d47-ab5b-b28fb6cfaa65/ir/distance';
+
+  client.on('connect', () => {
+    console.log('Connected to MQTT broker');
+    client.subscribe(topic, (err) => {
+      if (err) console.error('Subscription error:', err);
+    });
+  });
+
+  client.on('message', (topic, message) => {
+    const msg = message.toString();
+    const statusDiv = document.getElementById('status');
+
+    if (msg === 'motion:1') {
+      statusDiv.textContent = '🚨 Motion Detected!';
+      statusDiv.className = 'status motion';
+      sendEmailNotification('Motion Detected');
+    } else if (msg === 'motion:0') {
+      statusDiv.textContent = '✅ No Motion';
+      statusDiv.className = 'status no-motion';
+    }
+  });
+
+  // --------- EmailJS Integration ---------
+  emailjs.init('YOUR_PUBLIC_KEY'); // replace with your EmailJS public key
+
+  let lastSent = 0;
+  const cooldown = 10000; // send one email per 10s to avoid spamming
+
+  function sendEmailNotification(status) {
+    const now = Date.now();
+    if (now - lastSent < cooldown) return; // simple cooldown
+
+    lastSent = now;
+    emailjs.send('YOUR_SERVICE_ID', 'YOUR_TEMPLATE_ID', { motion_status: status })
+      .then(() => console.log('Email sent'))
+      .catch((err) => console.error('Email error:', err));
+  }
+</script>
+
+</body>
+</html>
